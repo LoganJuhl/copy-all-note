@@ -1,0 +1,112 @@
+name: Verify PR 24 on Windows
+
+'on':
+  push:
+    branches: ['verify/windows-pr24-373ac04']
+    paths: ['.github/workflows/verify-pr24-windows.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows / Node ${{ matrix.node }}
+    runs-on: windows-latest
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22.22.2', '24']
+    steps:
+      - name: Check out the main baseline
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 319c6041d73ad5bc97442eed442b24ad311b4d69
+          path: baseline
+          persist-credentials: false
+
+      - name: Check out the PR candidate
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 373ac04bb058661ae05807c5e063f00b2a7a9637
+          path: candidate
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: ${{ matrix.node }}
+          package-manager-cache: false
+
+      - name: Verify both revisions on native Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ((node -p "process.platform") -ne 'win32') { throw 'Expected native Windows Node.js' }
+          node --version
+          $npmVersion = (npm.cmd --version).Trim()
+          $revisions = @(
+            @{ Name = 'baseline'; Sha = '319c6041d73ad5bc97442eed442b24ad311b4d69'; CrossSpawn = '7.1.2' }
+            @{ Name = 'candidate'; Sha = '373ac04bb058661ae05807c5e063f00b2a7a9637'; CrossSpawn = '7.1.2' }
+          )
+
+          $failures = @()
+          foreach ($revision in $revisions) {
+            Push-Location $revision.Name
+            try {
+              $actual = git rev-parse HEAD
+              if ($actual -cne $revision.Sha) { throw "Unexpected Git commit $actual" }
+              Write-Host "Verifying $($revision.Name) at $actual"
+              npm.cmd ci
+              npm.cmd ls --all > $null
+              npm.cmd ls cross-spawn minimatch tldts tldts-core --all
+              node -e "const assert = require('node:assert/strict'); const lock = require('./node_modules/.package-lock.json'); const matches = Object.entries(lock.packages).filter(([path]) => path.endsWith('/cross-spawn')); assert.equal(matches.length, 1); assert.equal(matches[0][1].version, '7.1.2');"
+              $version = node -p "require('cross-spawn/package.json').version"
+              if ($version -cne $revision.CrossSpawn) { throw "Unexpected cross-spawn $version" }
+
+              $reported = node -e "const {sync} = require('cross-spawn'); const r = sync('npm.cmd', ['--version'], {encoding: 'utf8'}); if (r.error) throw r.error; if (r.status !== 0) throw new Error(r.stderr); console.log(r.stdout.trim());"
+              if ($reported -cne $npmVersion) { throw "Unexpected npm version from cross-spawn: $reported" }
+              Write-Host "WINDOWS_SMOKE $actual cross-spawn@$version npm.cmd --version = $reported"
+
+              npm.cmd run check
+              $first = (Get-FileHash main.js -Algorithm SHA256).Hash
+              node esbuild.config.mjs production
+              if ((Get-FileHash main.js -Algorithm SHA256).Hash -cne $first) {
+                throw 'Repeat production build changed main.js'
+              }
+              npm.cmd run release:package
+              git diff --exit-code HEAD --
+            } catch {
+              $failures += "$($revision.Name): $_"
+              Write-Host "Validation failed for $($revision.Name): $_"
+            } finally {
+              Pop-Location
+            }
+          }
+          if ($failures.Count) { throw ($failures -join [Environment]::NewLine) }
+
+      - name: Compare the three packaged files byte for byte
+        shell: pwsh
+        run: |
+          @'
+          const assert = require('node:assert/strict');
+          const {createHash} = require('node:crypto');
+          const {appendFileSync, readFileSync, readdirSync} = require('node:fs');
+          const expectedFiles = ['main.js', 'manifest.json', 'styles.css'];
+          const directory = revision => revision + '/dist/copy-all-note/';
+          for (const revision of ['baseline', 'candidate']) {
+            assert.deepEqual(readdirSync(directory(revision)).sort(), expectedFiles);
+          }
+          const summary = ['| Packaged file | SHA-256 for both revisions |', '| --- | --- |'];
+          for (const file of expectedFiles) {
+            const baseline = readFileSync(directory('baseline') + file);
+            const candidate = readFileSync(directory('candidate') + file);
+            assert.ok(baseline.equals(candidate), file + ' differs');
+            const digest = createHash('sha256').update(candidate).digest('hex');
+            console.log('PACKAGE_SHA256', file, digest);
+            summary.push('| ' + file + ' | ' + digest + ' |');
+          }
+          appendFileSync(process.env.GITHUB_STEP_SUMMARY, summary.join('\n') + '\n');
+          '@ | node --input-type=commonjs
+          exit $LASTEXITCODE

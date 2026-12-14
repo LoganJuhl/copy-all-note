@@ -1,5 +1,19 @@
 # Changelog
 
+## 0.1.2 — 2026-12-14
+
+- Frontmatter exclusion respects CR-only files and Unicode separators inside YAML text, so later properties stay out of the copied body.
+- Removing properties or adding a title preserves prose and lists between leading horizontal rules. If a closed block fails YAML parsing, the clipboard stays unchanged.
+- A focused property editor can hold a value that hasn't reached the Markdown yet. When including properties, the plugin asks you to finish the edit before copying.
+- Desktop copy notices appear below the header so you can click the button again.
+- Refreshing the header preserves rendered note HTML that uses the same CSS classes as the copy action.
+- Error logs identify which operation failed and omit details supplied by the note view or clipboard.
+- Disabling the plugin during startup stops it from registering controls and workspace listeners after the settings read finishes.
+- Starting a new copy suppresses the earlier copy's pending fallback retry and notice, including across pop-out windows. Disabling the plugin also suppresses pending retries and notices.
+- The clipboard fallback restores focus and the direction of the selected text after copying.
+- If the open note cannot supply its live Markdown, the notice identifies the content error.
+- Updated development dependencies to address minimatch advisories. The plugin still imports only Obsidian at runtime.
+
 ## 0.1.1 — 2026-10-02
 
 First public release. 0.1.0 stayed an unpublished draft.

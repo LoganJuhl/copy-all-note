@@ -38,20 +38,31 @@ const ACTION_CLASS = "copy-all-note-action";
 const ACTION_SELECTOR = `.view-actions > .${ACTION_CLASS}`;
 const ACTION_TOOLTIP = "Copy entire note";
 
-function restoreFocusAndSelection(
-  activeElement: HTMLElement | null,
-  selection: Selection | null,
-  range: Range | null,
-): void {
-  if (selection && range) {
-    try {
-      selection.removeAllRanges();
-      selection.addRange(range);
-    } catch {
-      // The previous selection can disappear while a mobile view is changing.
-    }
-  }
+function copyNotice(message: string, duration = 5000): void {
+  new Notice(message, duration).containerEl.addClass("copy-all-note-notice");
+}
 
+// Obsidian can keep a draft in a property control until the user leaves it.
+// Reading the Markdown is safe only after that edit reaches the view.
+function editingProperty(active: Element | null): boolean {
+  return !!active?.closest(".metadata-property, .metadata-property-key, .metadata-property-value")
+    && active.matches(
+      'input:not([type="checkbox"]):not([readonly]), textarea:not([readonly]), ' +
+      '[contenteditable]:not([contenteditable="false"]), [role="textbox"]',
+    );
+}
+
+class PendingPropertyEdit extends Error {}
+
+function removeOrphanHeaderActions(view: MarkdownView, keep?: HTMLElement): void {
+  view.containerEl.querySelectorAll<HTMLElement>(ACTION_SELECTOR).forEach((action) => {
+    if (action !== keep && !view.contentEl.contains(action)) {
+      action.remove();
+    }
+  });
+}
+
+function restoreFocus(activeElement: HTMLElement | null): void {
   if (activeElement) {
     try {
       activeElement.focus({ preventScroll: true });
@@ -78,10 +89,14 @@ function copyWithTextarea(markdown: string, ownerDocument: Document): void {
       ? ownerDocument.activeElement
       : null;
   const selection = ownerDocument.getSelection();
-  const range =
-    selection && selection.rangeCount > 0
-      ? selection.getRangeAt(0).cloneRange()
-      : null;
+  const previousSelection = selection?.anchorNode && selection.focusNode
+    ? {
+        anchor: selection.anchorNode,
+        anchorOffset: selection.anchorOffset,
+        focus: selection.focusNode,
+        focusOffset: selection.focusOffset,
+      }
+    : null;
   const textarea = ownerDocument.body.createEl("textarea", {
     cls: "copy-all-note-clipboard-buffer",
     attr: {
@@ -105,15 +120,28 @@ function copyWithTextarea(markdown: string, ownerDocument: Document): void {
     }
   } finally {
     textarea.remove();
-    restoreFocusAndSelection(activeElement, selection, range);
+    restoreFocus(activeElement);
+    if (selection && previousSelection) {
+      try {
+        // Focusing can collapse the selection. Restore both ends afterwards.
+        selection.setBaseAndExtent(
+          previousSelection.anchor,
+          previousSelection.anchorOffset,
+          previousSelection.focus,
+          previousSelection.focusOffset,
+        );
+      } catch {
+        // The selected nodes can disappear while a mobile view is changing.
+      }
+    }
   }
 }
 
 async function writeClipboard(
   markdown: string,
   ownerDocument: Document,
+  isCurrent: () => boolean,
 ): Promise<void> {
-  let clipboardError: unknown;
   const viewNavigator = ownerDocument.defaultView?.navigator;
 
   try {
@@ -121,21 +149,15 @@ async function writeClipboard(
       await viewNavigator.clipboard.writeText(markdown);
       return;
     }
-  } catch (error) {
-    clipboardError = error;
+  } catch {
+    // A current copy can still try the same-window fallback.
   }
 
-  try {
+  // WebKit rejects an outstanding write when a newer copy starts.
+  if (isCurrent()) {
+    // A retry must not blur a property the user just started editing.
+    if (editingProperty(ownerDocument.activeElement)) throw new PendingPropertyEdit();
     copyWithTextarea(markdown, ownerDocument);
-  } catch (fallbackError) {
-    if (clipboardError) {
-      console.error(
-        "Copy All Note: navigator.clipboard.writeText failed before the fallback.",
-        clipboardError,
-      );
-    }
-
-    throw fallbackError;
   }
 }
 
@@ -146,9 +168,11 @@ export default class CopyAllNotePlugin extends Plugin {
   private copyCommand: Command | null = null;
   private headerRefreshQueued = false;
   private unloading = false;
+  private latestCopy = 0;
 
   async onload(): Promise<void> {
     await this.loadSettings();
+    if (this.unloading) return;
 
     // Deliberately use checkCallback, not editorCheckCallback: Reading view
     // has no editor, but the command must work there too.
@@ -300,13 +324,7 @@ export default class CopyAllNotePlugin extends Plugin {
       trackedAction?.isConnected &&
       view.containerEl.contains(trackedAction)
     ) {
-      view.containerEl
-        .querySelectorAll<HTMLElement>(ACTION_SELECTOR)
-        .forEach((action) => {
-          if (action !== trackedAction) {
-            action.remove();
-          }
-        });
+      removeOrphanHeaderActions(view, trackedAction);
       placeHeaderActionFirst(trackedAction);
       return;
     }
@@ -316,9 +334,7 @@ export default class CopyAllNotePlugin extends Plugin {
       this.headerActions.delete(view);
     }
 
-    view.containerEl
-      .querySelectorAll<HTMLElement>(ACTION_SELECTOR)
-      .forEach((action) => action.remove());
+    removeOrphanHeaderActions(view);
 
     try {
       const action = view.addAction(
@@ -332,11 +348,8 @@ export default class CopyAllNotePlugin extends Plugin {
       action.addClass(ACTION_CLASS);
       placeHeaderActionFirst(action);
       this.headerActions.set(view, action);
-    } catch (error) {
-      console.error(
-        "Copy All Note: could not attach the Markdown view header action.",
-        error,
-      );
+    } catch {
+      console.error("Copy All Note: could not attach the Markdown view header action.");
     }
   }
 
@@ -348,9 +361,7 @@ export default class CopyAllNotePlugin extends Plugin {
       this.headerActions.delete(view);
     }
 
-    view.containerEl
-      .querySelectorAll<HTMLElement>(ACTION_SELECTOR)
-      .forEach((orphan) => orphan.remove());
+    removeOrphanHeaderActions(view);
   }
 
   private removeAllHeaderActions(): void {
@@ -358,9 +369,7 @@ export default class CopyAllNotePlugin extends Plugin {
 
     this.app.workspace.iterateAllLeaves((leaf) => {
       if (leaf.view instanceof MarkdownView) {
-        leaf.view.containerEl
-          .querySelectorAll<HTMLElement>(ACTION_SELECTOR)
-          .forEach((action) => action.remove());
+        removeOrphanHeaderActions(leaf.view);
       }
     });
   }
@@ -391,51 +400,61 @@ export default class CopyAllNotePlugin extends Plugin {
   }
 
   private async copyFromView(view: MarkdownView): Promise<void> {
+    if (this.unloading) return;
+    const request = ++this.latestCopy;
+    const isCurrent = () => request === this.latestCopy && !this.unloading;
+
     try {
       const file = view.file;
 
       if (!file) {
-        new Notice("No Markdown note is open.", 3000);
+        copyNotice("No Markdown note is open.", 3000);
         return;
+      }
+
+      const ownerDocument = view.containerEl.ownerDocument;
+      const active = ownerDocument.activeElement;
+      if (this.settings.includeFrontmatter && view.contentEl.contains(active) && editingProperty(active)) {
+        throw new PendingPropertyEdit();
       }
 
       let markdown: unknown;
       try {
         markdown = view.getViewData();
-      } catch (error) {
-        console.error(
-          "Copy All Note: current view data was unavailable.",
-          error,
-        );
-        throw new Error("Current note content is unavailable.");
+      } catch {
+        console.error("Copy All Note: current view data was unavailable.");
       }
 
       if (typeof markdown !== "string") {
-        new Notice(
-          "Could not copy note because its live content is unavailable.",
-          5000,
-        );
+        copyNotice("Could not copy note because its live content is unavailable.");
         return;
       }
 
-      const payload = buildPayload(markdown, file.basename, this.settings);
-      await writeClipboard(payload, view.containerEl.ownerDocument);
+      let payload: string;
+      try {
+        payload = buildPayload(markdown, file.basename, this.settings);
+      } catch {
+        // Parser diagnostics can include note text. Do not log or copy it.
+        copyNotice("Could not copy note. Check the YAML frontmatter.");
+        return;
+      }
+      await writeClipboard(payload, ownerDocument, isCurrent);
 
-      if (this.settings.showNotice) {
-        new Notice("Copied note", 2000);
+      if (isCurrent() && this.settings.showNotice) {
+        copyNotice("Copied note", 2000);
       }
     } catch (error) {
-      console.error("Copy All Note: failed to copy the note.", error);
-      new Notice(
-        "Could not copy note. Try again or check clipboard access.",
-        5000,
-      );
+      if (!isCurrent()) return;
+      if (error instanceof PendingPropertyEdit) {
+        copyNotice("Finish editing the property, then copy again.");
+        return;
+      }
+      console.error("Copy All Note: failed to copy the note.");
+      copyNotice("Could not copy note. Try again or check clipboard access.");
     }
   }
 }
 
-// Imperative settings keep the declared Obsidian 1.5 compatibility without
-// shipping a second, declarative implementation for Obsidian 1.13 and later.
 class CopyAllNoteSettingTab extends PluginSettingTab {
   private readonly persistIconSettings: Debouncer<[], Promise<void>>;
 

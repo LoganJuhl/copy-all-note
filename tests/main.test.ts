@@ -98,10 +98,12 @@ function createView(
   const actions = document.createElement("div");
   actions.className = "view-actions";
   containerEl.appendChild(actions);
+  const content = containerEl.appendChild(document.createElement("div"));
   document.body.appendChild(containerEl);
 
   const view = Object.create(MarkdownView.prototype) as TestView;
   view.containerEl = containerEl;
+  view.contentEl = content;
   view.file = { basename, path: `${basename}.md` } as TFile;
   view.getViewData = () => markdown;
   view.addAction = (icon, title, callback) => {
@@ -163,6 +165,87 @@ afterEach(() => {
 });
 
 describe("copy behavior", () => {
+  it.each([
+    ["input", "metadata-property-key"],
+    ["div", "metadata-property-value"],
+    ["textarea", "metadata-property-value"],
+  ])("does not copy stale YAML while a property %s is focused", async (tag, cls) => {
+    const dom = createDom();
+    const writeText = vi.fn();
+    setClipboard(dom, writeText);
+    const plugin = createPlugin(createApp().app);
+    plugin.settings.showNotice = false;
+    const { view } = createView(dom, "---\nstatus: old\n---\nBody");
+    const field = dom.window.document.createElement(tag);
+    field.className = cls;
+    field.tabIndex = 0;
+    if (tag === "div") field.setAttribute("contenteditable", "true");
+    view.contentEl.appendChild(field);
+    field.focus();
+
+    await copyFromView(plugin, view);
+    expect(writeText).not.toHaveBeenCalled();
+    expect(dom.window.document.activeElement).toBe(field);
+    expect(notices.map((n) => n.message)).toEqual(["Finish editing the property, then copy again."]);
+
+    field.blur();
+    view.getViewData = () => "---\nstatus: fresh\n---\nBody";
+    await copyFromView(plugin, view);
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(view.getViewData());
+  });
+
+  it("still copies the body when a property is excluded, and other panes keep working", async () => {
+    const dom = createDom();
+    const writeText = vi.fn();
+    setClipboard(dom, writeText);
+    const plugin = createPlugin(createApp().app);
+    const { view } = createView(dom, "---\nstatus: old\n---\nBody");
+    const other = createView(dom, "Other");
+    const row = view.contentEl.appendChild(dom.window.document.createElement("div"));
+    row.className = "metadata-property";
+    const field = row.appendChild(dom.window.document.createElement("input"));
+    field.focus();
+    await copyFromView(plugin, other.view);
+    plugin.settings.includeFrontmatter = false;
+    await copyFromView(plugin, view);
+    expect(writeText.mock.calls).toEqual([["Other"], ["Body"]]);
+    expect(dom.window.document.activeElement).toBe(field);
+  });
+
+  it("does not move focus out of a property during a delayed fallback", async () => {
+    const dom = createDom();
+    const plugin = createPlugin(createApp().app);
+    const { view } = createView(dom, "Body");
+    let reject!: () => void;
+    setClipboard(dom, vi.fn(() => new Promise<void>((_, no) => { reject = no; })));
+    const execCommand = vi.fn(() => true);
+    Object.defineProperty(dom.window.document, "execCommand", { value: execCommand });
+    const pending = copyFromView(plugin, view);
+    const field = view.contentEl.appendChild(dom.window.document.createElement("input"));
+    field.className = "metadata-property-value";
+    field.focus();
+    reject();
+    await pending;
+    expect(execCommand).not.toHaveBeenCalled();
+    expect(dom.window.document.activeElement).toBe(field);
+    expect(notices.map((n) => n.message)).toEqual(["Finish editing the property, then copy again."]);
+  });
+
+  it.each([true, false])("does not expose malformed properties during a transform (keep: %s)", async (keep) => {
+    const dom = createDom();
+    const writeText = vi.fn();
+    setClipboard(dom, writeText);
+    const plugin = createPlugin(createApp().app);
+    plugin.settings.includeFrontmatter = keep;
+    plugin.settings.prependTitle = keep;
+    const { view } = createView(dom, "---\nkey: [broken\nprivate: do-not-log\n---\nBody");
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await copyFromView(plugin, view);
+    expect(writeText).not.toHaveBeenCalled();
+    expect(notices.map((n) => n.message)).toEqual(["Could not copy note. Check the YAML frontmatter."]);
+    expect(JSON.stringify(log.mock.calls)).not.toContain("do-not-log");
+  });
+
   it.each([true, false])("copies an empty buffer through the modern API (notice: %s)", async (showNotice) => {
     const dom = createDom();
     const writeText = vi.fn(async () => undefined);
@@ -182,6 +265,102 @@ describe("copy behavior", () => {
     expect(execCommand).not.toHaveBeenCalled();
     expect(dom.window.document.querySelector("textarea")).toBeNull();
     expect(notices).toEqual(showNotice ? [{ message: "Copied note", timeout: 2000 }] : []);
+  });
+
+  it("keeps the second pane's copy when an earlier clipboard write rejects late", async () => {
+    const dom = createDom();
+    const harness = createApp();
+    const plugin = createPlugin(harness.app);
+    const first = createView(dom, "First pane");
+    const second = createView(dom, "Second pane");
+    harness.leaves.push(first.view, second.view);
+    plugin.refreshHeaderActions();
+
+    let rejectFirst!: (reason: Error) => void;
+    let clipboardText = "";
+    const writeText = vi.fn(async (text: string) => { clipboardText = text; })
+      .mockImplementationOnce(() => new Promise<void>((_, reject) => { rejectFirst = reject; }));
+    setClipboard(dom, writeText);
+    const execCommand = vi.fn(() => {
+      clipboardText = dom.window.document.querySelector("textarea")!.value;
+      return true;
+    });
+    Object.defineProperty(dom.window.document, "execCommand", { value: execCommand });
+
+    const pending = copyFromView(plugin, first.view);
+    second.actions.querySelector("button")!.click();
+    await vi.waitFor(() => expect(notices).toHaveLength(1));
+    rejectFirst(new Error("Superseded clipboard write"));
+    await pending;
+
+    expect(writeText.mock.calls).toEqual([["First pane"], ["Second pane"]]);
+    expect(clipboardText).toBe("Second pane");
+    expect(execCommand).not.toHaveBeenCalled();
+    expect(notices).toEqual([{ message: "Copied note", timeout: 2000 }]);
+  });
+
+  it("retries only the pop-out copy when overlapping writes in two windows reject", async () => {
+    const mainDom = createDom();
+    const popoutDom = createDom();
+    const harness = createApp();
+    const plugin = createPlugin(harness.app);
+    const main = createView(mainDom, "Main note");
+    const popout = createView(popoutDom, "Pop-out note");
+    harness.leaves.push(main.view, popout.view);
+    plugin.refreshHeaderActions();
+
+    let rejectMain!: (reason: Error) => void;
+    const mainWrite = vi.fn(() => new Promise<void>((_, reject) => { rejectMain = reject; }));
+    const popoutWrite = vi.fn().mockRejectedValue(new Error("Pop-out clipboard unavailable"));
+    setClipboard(mainDom, mainWrite);
+    setClipboard(popoutDom, popoutWrite);
+
+    const clipboardWrites: string[] = [];
+    const execCommand = vi.fn(function (this: Document, command: string) {
+      const buffer = this.querySelector("textarea");
+      if (command !== "copy" || !buffer) return false;
+      clipboardWrites.push(buffer.value);
+      return true;
+    });
+    for (const dom of [mainDom, popoutDom]) {
+      Object.defineProperty(dom.window.document, "execCommand", { value: execCommand });
+    }
+
+    const pending = copyFromView(plugin, main.view);
+    popout.actions.querySelector("button")!.click();
+    await vi.waitFor(() => expect(clipboardWrites).toEqual(["Pop-out note"]));
+    rejectMain(new Error("Main clipboard unavailable"));
+    await pending;
+
+    expect(mainWrite).toHaveBeenCalledExactlyOnceWith("Main note");
+    expect(popoutWrite).toHaveBeenCalledExactlyOnceWith("Pop-out note");
+    expect(clipboardWrites).toEqual(["Pop-out note"]);
+    expect(execCommand.mock.contexts[0]).toBe(popoutDom.window.document);
+    expect(execCommand).toHaveBeenCalledExactlyOnceWith("copy");
+    expect(notices).toEqual([{ message: "Copied note", timeout: 2000 }]);
+  });
+
+  it.each(["resolve", "reject"])("ignores a pending clipboard %s after unload", async (outcome) => {
+    const dom = createDom();
+    const plugin = createPlugin(createApp().app);
+    const { view } = createView(dom, "Pending copy");
+    let resolveWrite!: () => void;
+    let rejectWrite!: (reason: Error) => void;
+    setClipboard(dom, vi.fn(() => new Promise<void>((resolve, reject) => {
+      resolveWrite = resolve;
+      rejectWrite = reject;
+    })));
+    const execCommand = vi.fn(() => true);
+    Object.defineProperty(dom.window.document, "execCommand", { value: execCommand });
+
+    const pending = copyFromView(plugin, view);
+    plugin.onunload();
+    if (outcome === "reject") rejectWrite(new Error("Clipboard unavailable"));
+    else resolveWrite();
+    await pending;
+
+    expect(execCommand).not.toHaveBeenCalled();
+    expect(notices).toEqual([]);
   });
 
   it("uses the clicked pop-out view's clipboard instead of the main window", async () => {
@@ -232,6 +411,64 @@ describe("copy behavior", () => {
     });
   });
 
+  it("keeps an inactive note private when the active pane has no Markdown file", async () => {
+    const dom = createDom();
+    const writeText = vi.fn();
+    setClipboard(dom, writeText);
+    const harness = createApp();
+    const inactive = createView(dom, "Inactive note");
+    const fileless = createView(dom, "");
+    fileless.view.file = null;
+    harness.leaves.push(inactive.view, fileless.view);
+    const readInactive = vi.spyOn(inactive.view, "getViewData");
+    const active = vi.spyOn(harness.app.workspace, "getActiveViewOfType");
+    const plugin = createPlugin(harness.app);
+    const commands = vi.spyOn(plugin, "addCommand");
+    await plugin.onload();
+    const check = commands.mock.calls[0]?.[0].checkCallback;
+    if (!check) throw new Error("Missing copy command.");
+
+    for (const view of [null, fileless.view]) {
+      active.mockReturnValue(view);
+      expect(check(true)).toBe(false);
+      expect(check(false)).toBe(false);
+    }
+    expect(readInactive).not.toHaveBeenCalled();
+    expect(writeText).not.toHaveBeenCalled();
+    expect(harness.read).not.toHaveBeenCalled();
+    expect(harness.cachedRead).not.toHaveBeenCalled();
+  });
+
+  it("keeps note details supplied in host errors out of notices and the console", async () => {
+    const dom = createDom();
+    const harness = createApp();
+    const plugin = createPlugin(harness.app);
+    const marker = "SYNTHETIC-PRIVATE-NOTE-DETAIL";
+    const failure = new Error(marker);
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { view } = createView(dom, marker);
+    harness.leaves.push(view);
+    vi.spyOn(view, "addAction").mockImplementation(() => { throw failure; });
+    plugin.refreshHeaderActions();
+
+    vi.spyOn(view, "getViewData").mockImplementationOnce(() => { throw failure; });
+    await copyFromView(plugin, view);
+    const writeText = vi.fn().mockRejectedValue(failure);
+    setClipboard(dom, writeText);
+    const fallback = vi.fn(() => { throw failure; });
+    Object.defineProperty(dom.window.document, "execCommand", { value: fallback });
+    await copyFromView(plugin, view);
+
+    expect(writeText).toHaveBeenCalledExactlyOnceWith(marker);
+    expect(fallback).toHaveBeenCalledExactlyOnceWith("copy");
+    expect(notices).toHaveLength(2);
+    expect(notices.map((notice) => notice.message).join("\n")).not.toContain(marker);
+    expect(log).toHaveBeenCalled();
+    for (const args of log.mock.calls) {
+      expect(args.every((arg) => typeof arg === "string" && !arg.includes(marker))).toBe(true);
+    }
+  });
+
   it("fails closed when the live view buffer is unavailable", async () => {
     const dom = createDom();
     const writeText = vi.fn(async () => undefined);
@@ -250,7 +487,7 @@ describe("copy behavior", () => {
     expect(harness.read).not.toHaveBeenCalled();
     expect(notices).toEqual([
       {
-        message: "Could not copy note. Try again or check clipboard access.",
+        message: "Could not copy note because its live content is unavailable.",
         timeout: 5000,
       },
     ]);
@@ -338,17 +575,12 @@ describe("copy behavior", () => {
       const dom = createDom();
       configureClipboard(dom);
       const focusTarget = dom.window.document.createElement("button");
-      focusTarget.textContent = "Synthetic selection";
+      const text = focusTarget.appendChild(dom.window.document.createTextNode("Synthetic selection"));
       dom.window.document.body.appendChild(focusTarget);
       focusTarget.focus();
       const selection = dom.window.document.getSelection();
-      const range = dom.window.document.createRange();
-      range.selectNodeContents(focusTarget);
-      selection?.removeAllRanges();
-      selection?.addRange(range);
-      expect(selection?.toString()).toBe("Synthetic selection");
       if (!selection) throw new Error("The test document must have a selection.");
-      const restoreRange = vi.spyOn(selection, "addRange");
+      selection.setBaseAndExtent(text, text.length, text, 0);
       const captured: Array<{ value?: string; start?: number; end?: number }> = [];
       const execCommand = vi.fn(() => {
         const textarea = dom.window.document.querySelector("textarea");
@@ -382,9 +614,9 @@ describe("copy behavior", () => {
         : [{ message: "Could not copy note. Try again or check clipboard access.", timeout: 5000 }]);
       expect(dom.window.document.querySelector("textarea")).toBeNull();
       expect(dom.window.document.activeElement).toBe(focusTarget);
-      // JSDOM collapses selection on focus; this checks the restoration attempt.
-      expect(restoreRange).toHaveBeenCalledTimes(1);
-      expect(restoreRange.mock.calls[0]?.[0].toString()).toBe("Synthetic selection");
+      expect(selection.toString()).toBe("Synthetic selection");
+      expect([selection.anchorNode, selection.anchorOffset]).toEqual([text, text.length]);
+      expect([selection.focusNode, selection.focusOffset]).toEqual([text, 0]);
       expect(harness.cachedRead).not.toHaveBeenCalled();
       expect(harness.read).not.toHaveBeenCalled();
     });
@@ -586,6 +818,56 @@ describe("settings persistence", () => {
 });
 
 describe("header action lifecycle", () => {
+  it("does not register controls or listeners when disabled during the settings read", async () => {
+    const harness = createApp();
+    const plugin = createPlugin(harness.app);
+    let finishRead!: () => void;
+    const read = new Promise<null>((resolve) => { finishRead = () => resolve(null); });
+    vi.spyOn(plugin, "loadData").mockReturnValue(read);
+    const command = vi.spyOn(plugin, "addCommand");
+    const tab = vi.spyOn(plugin, "addSettingTab");
+    const events = vi.spyOn(harness.app.workspace, "on");
+    const layout = vi.spyOn(harness.app.workspace, "onLayoutReady");
+
+    const loading = plugin.onload();
+    plugin.onunload();
+    finishRead();
+    await loading;
+
+    expect(command).not.toHaveBeenCalled();
+    expect(tab).not.toHaveBeenCalled();
+    expect(events).not.toHaveBeenCalled();
+    expect(layout).not.toHaveBeenCalled();
+  });
+
+  it("preserves matching HTML in the note body throughout the header lifecycle", () => {
+    const dom = createDom();
+    const harness = createApp();
+    const plugin = createPlugin(harness.app);
+    const { view, actions } = createView(dom, "Visible note");
+    harness.leaves.push(view);
+    const row = view.contentEl.appendChild(dom.window.document.createElement("div"));
+    row.className = "view-actions";
+    const noteText = row.appendChild(dom.window.document.createElement("span"));
+    noteText.className = "copy-all-note-action";
+    noteText.textContent = "Visible note";
+
+    plugin.refreshHeaderActions();
+    plugin.refreshHeaderActions();
+    plugin.refreshHeaderActions(true);
+    expect(actions.querySelectorAll(".copy-all-note-action")).toHaveLength(1);
+    plugin.settings.showHeaderButton = false;
+    plugin.refreshHeaderActions();
+    expect(actions.children).toHaveLength(0);
+    plugin.settings.showHeaderButton = true;
+    view.file = null;
+    plugin.refreshHeaderActions();
+    plugin.onunload();
+
+    expect(row.firstElementChild).toBe(noteText);
+    expect(noteText.isConnected).toBe(true);
+  });
+
   it("prepends the action so Cupertino's native tail remains stable", () => {
     const dom = createDom();
     const harness = createApp();

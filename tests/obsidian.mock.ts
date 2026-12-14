@@ -1,3 +1,10 @@
+import { CORE_SCHEMA, load } from "js-yaml";
+
+// Production uses Obsidian's built-in parser. Use a real YAML parser in tests.
+export function parseYaml(source: string): unknown {
+  return load(source, { schema: CORE_SCHEMA });
+}
+
 export const notices: Array<{ message: string; timeout?: number }> = [];
 
 export function resetNotices(): void {
@@ -118,6 +125,8 @@ export class Plugin {
 export class MarkdownView {}
 
 export class Notice {
+  readonly containerEl = { addClass(_name: string) {} };
+
   constructor(message: string, timeout?: number) {
     notices.push({ message, timeout });
   }

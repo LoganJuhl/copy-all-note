@@ -1,5 +1,10 @@
 /* Native view-action styling is intentionally inherited from Obsidian and the active theme. */
 
+/* Keep the first desktop notice below the header so repeat clicks still work. */
+body:not(.is-mobile) .notice.copy-all-note-notice:first-child {
+  margin-block-start: calc(var(--header-height, 40px) + var(--size-4-2, 8px));
+}
+
 .copy-all-note-clipboard-buffer {
   position: fixed;
   inset-block-start: 0;

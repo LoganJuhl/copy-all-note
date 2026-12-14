@@ -19,6 +19,50 @@ function settings(
 }
 
 describe("stripLeadingFrontmatter", () => {
+  it.each([
+    "Plain prose between horizontal rules.",
+    "- [ ] One\n- [x] Two",
+    "2026-01-01",
+    "42",
+    "# Markdown heading",
+  ])("keeps non-property content between leading rules: %s", (content) => {
+    const markdown = "---\n" + content + "\n---\nBody\n";
+    expect(stripLeadingFrontmatter(markdown)).toBe(markdown);
+    for (const includeFrontmatter of [true, false]) {
+      expect(buildPayload(markdown, "Title", settings({ includeFrontmatter, prependTitle: true })))
+        .toBe("# Title\n\n" + markdown);
+    }
+  });
+
+  it("keeps property-like delimiters inside the body and in code fences", () => {
+    const body = "Paragraph\n\n---\nkey: value\n---\n" +
+      "\n\`\`\`yaml\n---\nkey: value\n---\n\`\`\`\n";
+    expect(stripLeadingFrontmatter(body)).toBe(body);
+    expect(stripLeadingFrontmatter("---\ntags: [a]\n---\n" + body)).toBe(body);
+  });
+
+  it.each(["---\n---\n", "---\n \t\n---\n", "---\n{}\n---\n"])(
+    "handles an empty property block %j",
+    (frontmatter) => {
+      expect(stripLeadingFrontmatter(frontmatter + "Body")).toBe("Body");
+      expect(buildPayload(frontmatter + "Body", "T", settings({ prependTitle: true })))
+        .toBe(frontmatter + "# T\n\nBody");
+    },
+  );
+
+  it("keeps the original spelling and indentation of valid properties", () => {
+    const block = "---\n# comment\n'custom key':  42\ntext: |\n  ---\n  example\nok: true\n---\n";
+    const body = "\nBody  \n";
+    expect(stripLeadingFrontmatter(block + body)).toBe(body);
+    expect(buildPayload(block + body, "T", settings({ prependTitle: true })))
+      .toBe(block + "# T\n\n" + body);
+  });
+
+  it("returns raw notes even if the fenced YAML is malformed", () => {
+    const original = "---\nkey: [broken\n---\nText";
+    expect(buildPayload(original, "Title", settings())).toBe(original);
+  });
+
   it("strips BOM and whitespace-tolerant CRLF frontmatter", () => {
     const markdown = "\uFEFF---  \r\ntags: [one]\r\n--- \r\nBody\r\n";
 
@@ -33,6 +77,30 @@ describe("stripLeadingFrontmatter", () => {
 });
 
 describe("buildPayload", () => {
+  it.each([
+    ["line separator", "\u2028"],
+    ["paragraph separator", "\u2029"],
+  ])("treats a Unicode %s inside a quoted YAML value as content", (_, separator) => {
+    const fields = 'quote: "before' + separator + "---" + separator + 'after"\nprivate: synthetic\n';
+    const block = "---\n" + fields + "---\n";
+    const body = "[[Body]]\n";
+
+    expect(buildPayload(block + body, "Note", settings({ includeFrontmatter: false }))).toBe(body);
+    expect(buildPayload(block + body, "Note", settings({ prependTitle: true })))
+      .toBe(block + "# Note\n\n" + body);
+    expect(stripLeadingFrontmatter("---\n" + fields)).toBe("---\n" + fields);
+  });
+
+  it("strips or keeps CR-only frontmatter and preserves the body's line endings", () => {
+    const header = "\uFEFF--- \rprivate: synthetic\r---\r";
+    const body = "Body  \rNext\r";
+
+    expect(buildPayload(header + body, "Note", settings({ includeFrontmatter: false }))).toBe(body);
+    expect(buildPayload(header + body, "Note", settings({ prependTitle: true })))
+      .toBe(header + "# Note\r\r" + body);
+    expect(buildPayload(header + body, "Note", settings())).toBe(header + body);
+  });
+
   it("places an LF title below retained frontmatter", () => {
     const markdown = "---\ntags: [one]\n---\nBody\n";
 

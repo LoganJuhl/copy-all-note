@@ -45,19 +45,18 @@ Don't commit dependencies, generated files, vaults, local settings, logs, source
 
 Review the diff, open a pull request against current `main`, and wait for CI and review. After merge, fetch `main` and confirm the commit SHA, version fields, compatibility mapping, and changelog.
 
-Create an annotated tag matching that version and push it. `.github/workflows/release.yml` then:
+Create an annotated tag matching that version and push it. The release workflow in `.github/workflows/release.yml` runs these steps.
 
-1. Rejects a tag that doesn't match `manifest.json`.
-2. Installs the committed lockfile and runs `release:prepare`.
-3. Creates the ZIP and checksums, then attests the runtime files, ZIP, and checksum file.
-4. Opens a draft release using `.github/release-notes/<version>.md`.
-5. Attaches those files. Checksums use the download names rather than `dist/` paths.
+1. Check that the tag matches `manifest.json`.
+2. Install dependencies from the committed lockfile and run `release:prepare`.
+3. Check the packaged files against `dist/SHA256SUMS.txt` and attest the three runtime files.
+4. Open a draft release using `.github/release-notes/<version>.md` and attach only `main.js`, `manifest.json`, and `styles.css`.
 
 ## Publish
 
 Require a successful release workflow. Check the draft's tag, notes, assets, attestations, and that it is not marked prerelease.
 
-Download the draft assets and verify `SHA256SUMS.txt`. Rebuild the exact tag from a clean dependency installation and compare `main.js`, `manifest.json`, and `styles.css` byte-for-byte with the downloads. Confirm the vault smoke test covered those runtime files. Resolve unexpected differences before publishing.
+Rebuild the exact tag with `npm ci` and `npm run release:prepare`. Download the three draft assets into a separate `copy-all-note/` folder. From its parent directory, run `shasum -a 256 -c /path/to/repo/dist/SHA256SUMS.txt` using the checksum file from the clean build. Compare the downloads byte-for-byte with the build and confirm the vault smoke test covered those runtime files. Resolve unexpected differences before publishing.
 
 Publish the draft after that review. Download the public assets without authentication and compare their hashes with the verified draft.
 

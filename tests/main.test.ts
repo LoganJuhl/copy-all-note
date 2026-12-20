@@ -12,14 +12,16 @@ import {
   type App,
   type Command,
   type PluginManifest,
+  type PluginSettingTab,
+  type Setting,
+  type SettingGroup,
   type TFile,
 } from "obsidian";
 import CopyAllNotePlugin from "../src/main";
 import {
   notices,
   resetNotices,
-  resetTextComponents,
-  textComponents,
+  Setting as MockSetting,
 } from "./obsidian.mock";
 
 interface TestView extends MarkdownView {
@@ -161,7 +163,6 @@ async function copyFromView(
 afterEach(() => {
   vi.useRealTimers();
   resetNotices();
-  resetTextComponents();
 });
 
 describe("copy behavior", () => {
@@ -704,7 +705,83 @@ describe("copy behavior", () => {
   });
 });
 
+async function loadSettingsTab(plugin: CopyAllNotePlugin): Promise<PluginSettingTab> {
+  const addTab = vi.spyOn(plugin, "addSettingTab");
+  await plugin.onload();
+  const tab = addTab.mock.calls[0]?.[0];
+  if (!tab) throw new Error("The plugin did not register its settings tab.");
+  return tab;
+}
+
+function renderIcon(tab: PluginSettingTab, dom: JSDOM) {
+  const row = tab.getSettingDefinitions().find((item) => "name" in item && item.name === "Icon");
+  if (!row || !("render" in row) || !row.render) throw new Error("Missing icon setting.");
+
+  const setting = new MockSetting(dom.window.document.createElement("section"));
+  row.render(setting as unknown as Setting, {} as SettingGroup);
+  if (!setting.text) throw new Error("The icon text control was not rendered.");
+  return setting.text;
+}
+
 describe("settings persistence", () => {
+  it("exposes all five settings for search before the tab is opened", async () => {
+    const plugin = createPlugin(createApp().app);
+    const save = vi.spyOn(plugin, "saveData");
+    const tab = await loadSettingsTab(plugin);
+    const items = tab.getSettingDefinitions();
+
+    expect(items).toMatchObject([
+      { name: "Include frontmatter", control: { type: "toggle", key: "includeFrontmatter" } },
+      { name: "Prepend title", control: { type: "toggle", key: "prependTitle" } },
+      { name: "Show success notice", control: { type: "toggle", key: "showNotice" } },
+      { name: "Show header button", control: { type: "toggle", key: "showHeaderButton" } },
+      { name: "Icon", render: expect.any(Function) },
+    ]);
+    expect(items.every((item) => !("searchable" in item) || item.searchable !== false)).toBe(true);
+    expect(save).not.toHaveBeenCalled();
+  });
+
+  it("persists toggles and updates open headers only when visibility changes", async () => {
+    const harness = createApp();
+    const { view, actions } = createView(createDom(), "Synthetic note");
+    harness.leaves.push(view);
+    const plugin = createPlugin(harness.app);
+    const tab = await loadSettingsTab(plugin);
+    const save = vi.spyOn(plugin, "saveData");
+    plugin.refreshHeaderActions();
+    const original = actions.querySelector(".copy-all-note-action");
+    expect(original).not.toBeNull();
+
+    await tab.setControlValue("includeFrontmatter", false);
+    await tab.setControlValue("prependTitle", true);
+    await tab.setControlValue("showNotice", false);
+    expect(save).toHaveBeenCalledTimes(3);
+    expect(actions.firstElementChild).toBe(original);
+    await tab.setControlValue("showHeaderButton", false);
+    expect(save).toHaveBeenCalledTimes(4);
+    expect(actions.children).toHaveLength(0);
+    expect(await plugin.loadData()).toMatchObject({
+      includeFrontmatter: false, prependTitle: true, showNotice: false, showHeaderButton: false,
+    });
+    await tab.setControlValue("showHeaderButton", true);
+    expect(save).toHaveBeenCalledTimes(5);
+    expect(actions.querySelectorAll(".copy-all-note-action")).toHaveLength(1);
+  });
+
+  it("restores the last valid icon on blur without saving an empty name", async () => {
+    const dom = createDom();
+    const plugin = createPlugin(createApp().app);
+    await plugin.saveData({ icon: "clipboard" });
+    const iconInput = renderIcon(await loadSettingsTab(plugin), dom);
+    const save = vi.spyOn(plugin, "saveData");
+    await iconInput.triggerChange("   ");
+    expect(iconInput.inputEl.getAttribute("aria-invalid")).toBe("true");
+    iconInput.inputEl.dispatchEvent(new dom.window.Event("blur"));
+    expect(iconInput.getValue()).toBe("clipboard");
+    expect(iconInput.inputEl.getAttribute("aria-invalid")).toBe("false");
+    expect(save).not.toHaveBeenCalled();
+  });
+
   it("debounces a 15-character icon edit into one save and one rebuild", async () => {
     vi.useFakeTimers();
     const dom = createDom();
@@ -714,30 +791,7 @@ describe("settings persistence", () => {
     const saveData = vi.spyOn(plugin, "saveData");
     const refreshHeaderActions = vi.spyOn(plugin, "refreshHeaderActions");
 
-    await plugin.onload();
-
-    const [settingTab] = (
-      plugin as unknown as {
-        settingTabs: Array<{
-          containerEl: HTMLElement;
-          display(): void;
-        }>;
-      }
-    ).settingTabs;
-
-    expect(settingTab).toBeDefined();
-    if (!settingTab) {
-      throw new Error("The plugin did not register its settings tab.");
-    }
-
-    settingTab.containerEl = dom.window.document.createElement("section");
-    settingTab.display();
-
-    const iconInput = textComponents[textComponents.length - 1];
-    expect(iconInput).toBeDefined();
-    if (!iconInput) {
-      throw new Error("The icon text control was not rendered.");
-    }
+    const iconInput = renderIcon(await loadSettingsTab(plugin), dom);
 
     const icon = "clipboard-check";
     expect(icon).toHaveLength(15);
@@ -774,30 +828,7 @@ describe("settings persistence", () => {
     const saveSettings = vi.spyOn(plugin, "saveSettings");
     const saveData = vi.spyOn(plugin, "saveData");
 
-    await plugin.onload();
-
-    const [settingTab] = (
-      plugin as unknown as {
-        settingTabs: Array<{
-          containerEl: HTMLElement;
-          display(): void;
-        }>;
-      }
-    ).settingTabs;
-
-    expect(settingTab).toBeDefined();
-    if (!settingTab) {
-      throw new Error("The plugin did not register its settings tab.");
-    }
-
-    settingTab.containerEl = dom.window.document.createElement("section");
-    settingTab.display();
-
-    const iconInput = textComponents[textComponents.length - 1];
-    expect(iconInput).toBeDefined();
-    if (!iconInput) {
-      throw new Error("The icon text control was not rendered.");
-    }
+    const iconInput = renderIcon(await loadSettingsTab(plugin), dom);
 
     await iconInput.triggerChange("clipboard-check");
     expect(saveSettings).not.toHaveBeenCalled();

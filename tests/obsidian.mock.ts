@@ -1,8 +1,8 @@
-import { CORE_SCHEMA, load } from "js-yaml";
+import { parse } from "yaml";
 
 // Production uses Obsidian's built-in parser. Use a real YAML parser in tests.
 export function parseYaml(source: string): unknown {
-  return load(source, { schema: CORE_SCHEMA });
+  return parse(source, { schema: "core" });
 }
 
 export const notices: Array<{ message: string; timeout?: number }> = [];
@@ -73,7 +73,6 @@ export function debounce<T extends unknown[], V>(
 
 export class Plugin {
   app: unknown;
-  readonly settingTabs: unknown[] = [];
   private data: unknown = null;
   private readonly cleanups: Array<() => unknown> = [];
 
@@ -93,9 +92,7 @@ export class Plugin {
     return command;
   }
 
-  addSettingTab(tab: unknown): void {
-    this.settingTabs.push(tab);
-  }
+  addSettingTab(_tab: unknown): void {}
 
   registerEvent<T>(event: T): T {
     return event;
@@ -110,16 +107,6 @@ export class Plugin {
       cleanup();
     }
   }
-
-  registerDomEvent(
-    element: HTMLElement,
-    type: string,
-    callback: EventListener,
-    options?: boolean | AddEventListenerOptions,
-  ): void {
-    element.addEventListener(type, callback, options);
-    this.register(() => element.removeEventListener(type, callback, options));
-  }
 }
 
 export class MarkdownView {}
@@ -133,21 +120,14 @@ export class Notice {
 }
 
 export class PluginSettingTab {
-  containerEl!: HTMLElement;
-
   constructor(
     protected app: unknown,
-    protected plugin: unknown,
+    protected plugin: Plugin & { settings: Record<string, unknown> },
   ) {}
-}
 
-class ToggleComponent {
-  setValue(_value: boolean): this {
-    return this;
-  }
-
-  onChange(_handler: (value: boolean) => void | Promise<void>): this {
-    return this;
+  async setControlValue(key: string, value: unknown): Promise<void> {
+    this.plugin.settings[key] = value;
+    await this.plugin.saveData(this.plugin.settings);
   }
 }
 
@@ -187,32 +167,14 @@ export class TextComponent {
   }
 }
 
-export const textComponents: TextComponent[] = [];
-
-export function resetTextComponents(): void {
-  textComponents.length = 0;
-}
-
 export class Setting {
+  text?: TextComponent;
+
   constructor(private readonly containerEl: HTMLElement) {}
 
-  setName(_name: string): this {
-    return this;
-  }
-
-  setDesc(_description: string): this {
-    return this;
-  }
-
-  addToggle(builder: (toggle: ToggleComponent) => void): this {
-    builder(new ToggleComponent());
-    return this;
-  }
-
   addText(builder: (text: TextComponent) => void): this {
-    const text = new TextComponent(this.containerEl.ownerDocument);
-    textComponents.push(text);
-    builder(text);
+    this.text = new TextComponent(this.containerEl.ownerDocument);
+    builder(this.text);
     return this;
   }
 }

@@ -3,7 +3,13 @@
 [![CI](https://github.com/LoganJuhl/copy-all-note/actions/workflows/ci.yml/badge.svg)](https://github.com/LoganJuhl/copy-all-note/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 
-A header button that copies the open note as Markdown, ready to paste into a chat, prompt, terminal, or another app. It uses Obsidian's live buffer, including unsaved edits, and also adds the command **Copy entire note**.
+Tap the copy button in an Obsidian note's header to copy the entire note as Markdown, including unsaved edits. Then paste it wherever you need it.
+
+## Why I built it
+
+Obsidian is my first choice for building mind maps with AI agents. When I follow a link to a note, I often want to bring the whole thing into a prompt. I built Copy All Note so I could tap once in the header, skip selecting all the text, and keep my place in the note.
+
+You decide where to paste. The plugin works offline and never sends your notes to an AI service.
 
 ## Install
 
@@ -17,7 +23,7 @@ For manual installation, download `main.js`, `manifest.json`, and `styles.css` f
 <Vault>/.obsidian/plugins/copy-all-note/
 ```
 
-The release ZIP contains a `copy-all-note/` folder with those three files. Place that folder under `<Vault>/.obsidian/plugins/`, reload Obsidian, then enable **Copy All Note** under **Settings → Community plugins**.
+Reload Obsidian, then enable **Copy All Note** under **Settings → Community plugins**.
 
 ## Use
 
@@ -36,7 +42,7 @@ An empty output copies only if the Clipboard API accepts it. If that API is miss
 
 ## Settings
 
-Open **Settings → Copy All Note**.
+Open **Settings → Copy All Note** or search for any of these options in Obsidian's settings.
 
 - **Include frontmatter** is on by default. Turn it off to omit the leading YAML properties.
 - **Prepend title** adds the filename without its extension as an H1. If you keep properties, the heading goes after the closing `---`. This option is off by default.
@@ -54,7 +60,9 @@ If a theme hides the view header, use the command, a hotkey, or the mobile toolb
 
 ## Privacy
 
-No network requests, telemetry, or clipboard reads. Note text is read only when you copy and is not saved by the plugin. The plugin logs the failed operation and omits exception details from the note view or clipboard. Its settings file contains only booleans and an icon name. It never modifies note files.
+**Clipboard access** lets the button and command write the note to your system clipboard. Copy All Note never reads what's already there or pastes for you. A successful copy replaces the previous clipboard contents.
+
+The plugin reads the open note only when you trigger a copy. It makes no network requests, collects no telemetry, and never saves note text or modifies note files. Error logs omit details from the note view and clipboard. The settings file contains only on/off preferences and an icon name.
 
 If the Clipboard API is missing or rejects the request, nonempty text is copied through a temporary off-screen textarea in that window, then removed. Focus and selection are restored where possible. A pending fallback runs only while its copy is the most recent one and the plugin is enabled. A clipboard write already submitted to the operating system can still complete.
 

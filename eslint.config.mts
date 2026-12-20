@@ -12,7 +12,6 @@ export default defineConfig(
     "esbuild.config.mjs",
     "vitest.config.ts",
     "versions.json",
-    "package.json",
     "package-lock.json",
     "tsconfig.json",
   ]),
@@ -46,14 +45,6 @@ export default defineConfig(
       // These scripts run under Node.js during development and release only.
       "obsidianmd/no-nodejs-modules": "off",
       "obsidianmd/rule-custom-message": "off",
-    },
-  },
-  {
-    files: ["src/main.ts"],
-    rules: {
-      // Keep the native-tested settings implementation for this release.
-      // Declarative settings are opt-in; migration requires separate runtime testing.
-      "obsidianmd/settings-tab/prefer-setting-definitions": "off",
     },
   },
 );

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.3 — 2026-12-19
+
+- All five Copy All Note options appear in Obsidian's settings search.
+- Releases attach only `main.js`, `manifest.json`, and `styles.css`. The build still verifies checksums and attests the three files.
+- Tests use `yaml` in place of a direct `js-yaml` dependency. The plugin continues to use Obsidian's built-in YAML parser.
+- The README explains why the one-tap button exists and when the plugin writes to the clipboard.
+
 ## 0.1.2 — 2026-12-14
 
 - Frontmatter exclusion respects CR-only files and Unicode separators inside YAML text, so later properties stay out of the copied body.

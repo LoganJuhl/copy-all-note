@@ -5,12 +5,12 @@ import {
   Notice,
   Plugin,
   PluginSettingTab,
-  Setting,
 } from "obsidian";
 import type {
   App,
   Command,
   Debouncer,
+  SettingDefinition,
 } from "obsidian";
 import {
   buildPayload,
@@ -473,91 +473,64 @@ class CopyAllNoteSettingTab extends PluginSettingTab {
     });
   }
 
-  display(): void {
-    const { containerEl } = this;
-    containerEl.empty();
+  override getSettingDefinitions(): SettingDefinition<keyof CopyAllNoteSettings>[] {
+    return [
+      {
+        name: "Include frontmatter",
+        desc: "Keep the note's YAML properties in the copied Markdown.",
+        control: { type: "toggle", key: "includeFrontmatter" },
+      },
+      {
+        name: "Prepend title",
+        desc: "Add the filename without its extension as a level-1 heading after any properties.",
+        control: { type: "toggle", key: "prependTitle" },
+      },
+      {
+        name: "Show success notice",
+        desc: "Show a short notice after the note is copied.",
+        control: { type: "toggle", key: "showNotice" },
+      },
+      {
+        name: "Show header button",
+        desc: "Show the copy button in each Markdown note's header.",
+        control: { type: "toggle", key: "showHeaderButton" },
+      },
+      {
+        name: "Icon",
+        desc: "Enter a Lucide icon name. Unknown names fall back to the default copy icon.",
+        render: (setting) => {
+          setting.addText((text) => {
+            text
+              .setPlaceholder(DEFAULT_SETTINGS.icon)
+              .setValue(this.plugin.settings.icon)
+              .onChange((value) => {
+                const icon = value.trim();
+                text.inputEl.setAttribute("aria-invalid", String(!icon));
+                if (!icon) return;
 
-    new Setting(containerEl)
-      .setName("Include frontmatter")
-      .setDesc("Keep a leading YAML frontmatter block in the copied Markdown.")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.includeFrontmatter)
-          .onChange(async (value) => {
-            this.plugin.settings.includeFrontmatter = value;
-            await this.plugin.saveSettings();
-          }),
-      );
+                this.plugin.settings.icon = icon;
+                this.persistIconSettings();
+              });
 
-    new Setting(containerEl)
-      .setName("Prepend title")
-      .setDesc(
-        "Add the note basename as a level-1 heading before the copied Markdown.",
-      )
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.prependTitle)
-          .onChange(async (value) => {
-            this.plugin.settings.prependTitle = value;
-            await this.plugin.saveSettings();
-          }),
-      );
-
-    new Setting(containerEl)
-      .setName("Show success notice")
-      .setDesc("Show a short notice after the note is copied.")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.showNotice)
-          .onChange(async (value) => {
-            this.plugin.settings.showNotice = value;
-            await this.plugin.saveSettings();
-          }),
-      );
-
-    new Setting(containerEl)
-      .setName("Show header button")
-      .setDesc("Show the native action in each Markdown view header.")
-      .addToggle((toggle) =>
-        toggle
-          .setValue(this.plugin.settings.showHeaderButton)
-          .onChange(async (value) => {
-            this.plugin.settings.showHeaderButton = value;
-            await this.plugin.saveSettings(true);
-          }),
-      );
-
-    new Setting(containerEl)
-      .setName("Icon")
-      .setDesc(
-        "Advanced: enter a non-empty icon name. Unknown names fall back to copy, clipboard-copy, or clipboard.",
-      )
-      .addText((text) => {
-        text
-          .setPlaceholder(DEFAULT_SETTINGS.icon)
-          .setValue(this.plugin.settings.icon)
-          .onChange((value) => {
-            const icon = value.trim();
-            text.inputEl.setAttribute(
-              "aria-invalid",
-              icon ? "false" : "true",
-            );
-
-            if (!icon) {
-              return;
-            }
-
-            this.plugin.settings.icon = icon;
-            this.persistIconSettings();
+            text.inputEl.onblur = () => {
+              if (!text.getValue().trim()) {
+                text.setValue(this.plugin.settings.icon);
+                text.inputEl.setAttribute("aria-invalid", "false");
+                new Notice("Icon name cannot be empty.", 3000);
+              }
+            };
           });
+        },
+      },
+    ];
+  }
 
-        this.plugin.registerDomEvent(text.inputEl, "blur", () => {
-          if (!text.getValue().trim()) {
-            text.setValue(this.plugin.settings.icon);
-            text.inputEl.setAttribute("aria-invalid", "false");
-            new Notice("Icon name cannot be empty.", 3000);
-          }
-        });
-      });
+  override setControlValue(key: string, value: unknown): void | Promise<void> {
+    if (key === "showHeaderButton" && typeof value === "boolean") {
+      this.plugin.settings.showHeaderButton = value;
+      return this.plugin.saveSettings(true);
+    }
+
+    return super.setControlValue(key, value);
   }
 }
